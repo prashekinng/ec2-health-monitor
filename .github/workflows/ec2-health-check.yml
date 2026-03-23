@@ -1,0 +1,97 @@
+# .github/workflows/ec2-health-check.yml
+#
+# EC2 Fleet Health Monitor
+#
+# Triggers:
+#   1. Schedule  - runs every day at 9am UTC automatically
+#   2. Push      - runs whenever you push code (for testing)
+#   3. Manual    - "Run workflow" button in GitHub Actions UI
+#
+# What it does:
+#   - Calls AWS APIs to check EC2 states, CloudWatch alarms, security groups
+#   - Posts a formatted health report to Slack
+#   - Fails the job (red X) if health is RED so GitHub also notifies you
+#
+# Secrets needed (Settings -> Secrets -> Actions):
+#   AWS_ACCESS_KEY_ID      - your AWS access key
+#   AWS_SECRET_ACCESS_KEY  - your AWS secret key
+#   SLACK_WEBHOOK_URL      - your Slack incoming webhook URL
+
+name: EC2 Fleet Health Monitor
+
+on:
+  # Run every day at 9am UTC
+  # Cron format: minute hour day month weekday
+  schedule:
+    - cron: '0 9 * * *'
+
+  # Run on every push (useful for testing — remove in production)
+  push:
+    branches:
+      - main
+
+  # Manual trigger — adds "Run workflow" button in Actions UI
+  # Useful when you want to run an on-demand health check
+  workflow_dispatch:
+    inputs:
+      region:
+        description: 'AWS region to check'
+        required: false
+        default: 'us-east-1'
+      tag_filter:
+        description: 'Only check instances with this tag value (e.g. prod)'
+        required: false
+        default: ''
+
+jobs:
+  health-check:
+    name: EC2 Health Check
+    runs-on: ubuntu-latest
+
+    steps:
+      # Step 1: Checkout
+      # Clones your repo so the runner has access to scripts/ec2_health_check.py
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # Step 2: Python setup
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      # Step 3: Install dependencies
+      # boto3  = AWS SDK for Python (talks to AWS APIs)
+      # requests = sends the Slack HTTP webhook
+      - name: Install dependencies
+        run: pip install boto3 requests
+
+      # Step 4: Run the health check script
+      # All secrets are injected as environment variables.
+      # The script reads them via os.environ.get()
+      # They never appear in the code or logs.
+      - name: Run EC2 health check
+        run: python scripts/ec2_health_check.py
+        env:
+          AWS_ACCESS_KEY_ID:     ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION:    ${{ inputs.region || 'us-east-1' }}
+          SLACK_WEBHOOK_URL:     ${{ secrets.SLACK_WEBHOOK_URL }}
+          # Optional: filter by tag. Set TAG_FILTER_KEY=Environment
+          # and TAG_FILTER_VALUE=prod to only check prod instances.
+          TAG_FILTER_KEY:        Environment
+          TAG_FILTER_VALUE:      ${{ inputs.tag_filter || '' }}
+
+      # Step 5: Always post a status to the Actions summary page
+      # This runs even if the health check step failed (if: always())
+      # so you can always see what happened in the GitHub UI.
+      - name: Post job summary
+        if: always()
+        run: |
+          echo "## EC2 Health Check Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "- **Region**: ${{ inputs.region || 'us-east-1' }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Triggered by**: ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **Run at**: $(date -u)" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Check the Slack channel for the full health report." >> $GITHUB_STEP_SUMMARY
